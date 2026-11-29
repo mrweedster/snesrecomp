@@ -129,27 +129,50 @@ def _aot_insn_deadline_enabled() -> bool:
     return os.environ.get('SNESRECOMP_AOT_INSN_DEADLINE', '1') != '0'
 
 
+def _folded_taken_cycles(insn) -> int:
+    """The taken-branch cycle owed by a BEQ/BNE whose direction the constant-Z
+    fold proved, in CPU cycles (0 when the fold did not fire or proved a fall).
+
+    A live conditional branch pays this at the block terminator, next to its
+    `goto` (see the `_taken_m` charge in the terminator emit). The fold rewrites
+    the branch into an unconditional jump with one successor, so no terminator
+    is left to charge it and the block comes out light unless the charge is
+    taken up where the static cost is computed. `instr_runtime_charges` is the
+    same source the emitter consults for a live branch, so the two cannot drift.
+    """
+    if not getattr(insn, 'const_z_fold_taken', False):
+        return 0
+    op = getattr(insn, 'opcode', None)
+    if op is None:
+        return 0
+    return instr_runtime_charges(op, getattr(insn, 'x_flag', 1)).get('branch', 0)
+
+
 def _block_cycle_const(pairs) -> int:
     """Static (gen-time) 65816 CPU-cycle cost of a block's instructions.
 
     Folds base + M/X-width + native adds via the shared cost model
     (snes_cycles.block_static_cycles); the M/X widths come from the per-insn
     flags the decoder already stamped. Runtime-only modifiers (D.l != 0,
-    index page-cross, branch taken) are NOT folded here — they are charged
-    dynamically in a later step C increment. Returns 0 for an empty/odd block
+    index page-cross, unknown branch direction) are charged dynamically.
+    A constant-Z-folded taken branch has no CondBranch left to charge its
+    taken cycle, so include that proven cost here. Returns 0 for an empty/odd block
     so the emitter can skip the add entirely.
     """
     items = []
+    folded_taken = 0
     for p in pairs:
         insn = p[0]
         op = getattr(insn, 'opcode', None)
         if op is None:
             return 0
         items.append((op, getattr(insn, 'm_flag', 1), getattr(insn, 'x_flag', 1)))
+        if getattr(insn, 'const_z_fold_taken', False):
+            folded_taken += instr_runtime_charges(op, getattr(insn, 'x_flag', 1)).get('branch', 0)
     if not items:
         return 0
     const, _dynamics = block_static_cycles(items)
-    return const
+    return const + folded_taken
 
 
 def _block_speed(bank: int, pc: int):
@@ -186,7 +209,10 @@ def _block_bus_split(pairs):
     """Bus-exact split of a block's static charge: (fetch_bytes, internal)
     summed over the block's instructions, where fetch_bytes are charged at
     the block's code-region speed and internal cycles at 6 (master), matching
-    the LLE bridge. None => some insn is undecomposable (no opcode, or
+    the LLE bridge. A constant-Z-folded branch taken has no CondBranch
+    terminator left to pay its +1, so that cycle rides here as one internal
+    cycle - the same master cost (6) a live taken conditional branch pays at
+    the terminator. None => some insn is undecomposable (no opcode, or
     bus_internal_cycles None) and the caller MUST keep the legacy
     `cycles * code_speed` aggregate AND unpaced accesses."""
     fetch = internal = 0
@@ -201,7 +227,7 @@ def _block_bus_split(pairs):
         if it is None:
             return None
         fetch += int(insn.length)
-        internal += it
+        internal += it + _folded_taken_cycles(insn)
     return (fetch, internal)
 
 
@@ -1635,8 +1661,9 @@ def emit_function(rom: bytes, bank: int, start: int,
                   f'skip_emit_idx={sorted(skip_emit_idx)}',
                   file=_sys.stderr, flush=True)
         # Per-insn static cycle costs. The sum over the block equals
-        # _block_cycle_const exactly (same cost model, same items), so
-        # splitting the charge cannot change the block-total cycle model.
+        # _block_cycle_const exactly (same cost model, same items, and the
+        # folded-branch taken cycle counted once on either side), so splitting
+        # the charge cannot change the block-total cycle model.
         # None => per-insn mode unusable (some insn lacks an opcode): the
         # block keeps the aggregate prologue charge and gets no per-insn
         # checks — without per-insn charges a mid-block poll would see
@@ -1657,6 +1684,7 @@ def emit_function(rom: bytes, bank: int, start: int,
         if _insn_deadline and (_blk_paceable.get(key) or not _pace):
             _pi_items = []
             _pi_lens = []
+            _pi_fold = []
             for _pi_ins, _pi_ops in pairs:
                 _pi_op = getattr(_pi_ins, 'opcode', None)
                 if _pi_op is None:
@@ -1665,8 +1693,10 @@ def emit_function(rom: bytes, bank: int, start: int,
                 _pi_items.append((_pi_op, getattr(_pi_ins, 'm_flag', 1),
                                   getattr(_pi_ins, 'x_flag', 1)))
                 _pi_lens.append(int(_pi_ins.length))
+                _pi_fold.append(_folded_taken_cycles(_pi_ins))
             if _pi_items is not None:
-                _pi_costs = [instr_static_cycles(*_it) for _it in _pi_items]
+                _pi_costs = [instr_static_cycles(*_it) + _fd
+                             for _it, _fd in zip(_pi_items, _pi_fold)]
                 if _blk_paceable.get(key):
                     _pi_bus = []
                     for _bi, _it in enumerate(_pi_items):
@@ -1678,7 +1708,7 @@ def emit_function(rom: bytes, bank: int, start: int,
                             _blk_paceable[key] = False
                             _blk_split_map[key] = None
                             break
-                        _pi_bus.append((_pi_lens[_bi], _itn))
+                        _pi_bus.append((_pi_lens[_bi], _itn + _pi_fold[_bi]))
         _pi_active[key] = _pi_costs is not None
 
         # Skipped-emit insns (NLR PLA run, trampoline PHK/PEA/PER ahead of an

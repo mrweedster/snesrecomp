@@ -2,6 +2,8 @@
 #include "snes.h"
 #include "saveload.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -25,6 +27,118 @@ typedef struct SnesJoypads {
 } SnesJoypads;
 
 static SnesJoypads g_jp;
+
+/* ── poll observer (this branch only: feat/joypad-poll-probe) ────────────
+ *
+ * One question, answered with counts instead of with a reading of the
+ * disassembly: does the running title clock port 2 at all, and through
+ * which door? Every counter here sits on a function that only a guest
+ * access (or the core's own automatic latch, counted separately) can call,
+ * and every guest route to those functions goes through snes_readReg /
+ * snes_writeReg — static-recomp code reaches them through
+ * recomp_read_internal_reg / recomp_write_internal_reg, which dispatch to
+ * the same two (runner/src/recomp_hw.c). So:
+ *
+ *   ser[0]      $4016 reads — port 1's serial line pair
+ *   ser[1]      $4017 reads — port 2's serial line pair
+ *   auto[n]     $4218-$421f reads, the automatic-read latch. n = line*2 +
+ *               port, so auto[1] and auto[3] are port 2's Data1/Data2.
+ *               Both bytes of a pair land in the same slot.
+ *   latch_w     latch taken from a $4016 write (the strobe a poll loop does
+ *               every frame — its count is what makes a zero on ser[1]
+ *               mean "polled port 1 only" rather than "never polled at all")
+ *   latch_core  joypad_auto_read(): the core latched because INIDISP bit 0
+ *               asked for an automatic read
+ *   iob_w       $4201 writes, split by whether each port's IOBit bit was set
+ *   iob_r       $4213 reads (RDIO readback of those two bits)
+ *
+ * Nothing here changes what the guest sees; the counters observe only, and
+ * the cost when unarmed is one branch on a static. Armed with
+ * SNESRECOMP_JOY_POLL=1, log to SNESRECOMP_JOY_POLL_LOG (default
+ * joypoll.log). Each kind reports once when it is first seen, with the
+ * frame and the recompiled function that made the access, and the totals
+ * go out at exit — the zero totals included, because on this question a
+ * zero is the answer that matters and a log that prints only non-zero
+ * counters cannot say "never".
+ */
+static long s_poll_ser[SNES_CONTROLLER_PORTS];
+static long s_poll_auto[4];
+static long s_poll_latch_w, s_poll_latch_core, s_poll_iob_r;
+static long s_poll_iob_w[SNES_CONTROLLER_PORTS];
+static int  s_poll_seen_first[10];  /* 0-1 ser, 2-5 auto, 6 latch, 7 core
+                                       latch, 8 IOBit write, 9 RDIO read */
+static FILE *s_poll_log;
+static int   s_poll_state = -2;     /* -2 not yet asked, -1 off, 1 armed */
+
+static void poll_dump_totals(void);
+
+static const char *poll_caller(void)
+{
+    extern const char *g_last_recomp_func;
+    return (g_last_recomp_func && g_last_recomp_func[0])
+               ? g_last_recomp_func : "(interpreter or boot)";
+}
+
+static int poll_armed(void)
+{
+    if (s_poll_state != -2)
+        return s_poll_state;
+    {
+        const char *e = getenv("SNESRECOMP_JOY_POLL");
+        s_poll_state = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    if (s_poll_state > 0) {
+        const char *lp = getenv("SNESRECOMP_JOY_POLL_LOG");
+        s_poll_log = fopen(lp && lp[0] ? lp : "joypoll.log", "w");
+        if (!s_poll_log) {
+            s_poll_state = -1;
+            return -1;
+        }
+        fprintf(s_poll_log,
+                "[joypoll] armed at f%d; taps configured port1=%d port2=%d, "
+                "seats=%d\n",
+                snes_frame_counter, g_jp.tap[0], g_jp.tap[1],
+                joypad_player_count());
+        fflush(s_poll_log);
+        atexit(poll_dump_totals);
+    }
+    return s_poll_state;
+}
+
+static void poll_note(int kind, const char *what)
+{
+    if (s_poll_seen_first[kind])
+        return;
+    s_poll_seen_first[kind] = 1;
+    fprintf(s_poll_log, "[joypoll] f%d first %s from %s\n",
+            snes_frame_counter, what, poll_caller());
+    fflush(s_poll_log);
+}
+
+static void poll_dump_totals(void)
+{
+    int p;
+    if (!s_poll_log)
+        return;
+    fprintf(s_poll_log, "[joypoll] totals at exit (f%d):\n", snes_frame_counter);
+    for (p = 0; p < SNES_CONTROLLER_PORTS; p++)
+        fprintf(s_poll_log, "[joypoll]   $401%c reads  port %d serial      %8ld\n",
+                '6' + p, p + 1, s_poll_ser[p]);
+    for (p = 0; p < 4; p++)
+        fprintf(s_poll_log, "[joypoll]   $%04x reads  port %d %s        %8ld\n",
+                0x4218 + p * 2, (p & 1) ? 2 : 1,
+                (p & 2) ? "Data2" : "Data1", s_poll_auto[p]);
+    fprintf(s_poll_log, "[joypoll]   $4016 write latches              %8ld\n",
+            s_poll_latch_w);
+    fprintf(s_poll_log, "[joypoll]   core automatic latches           %8ld\n",
+            s_poll_latch_core);
+    for (p = 0; p < SNES_CONTROLLER_PORTS; p++)
+        fprintf(s_poll_log, "[joypoll]   $4201 writes port %d IOBit set  %8ld\n",
+                p + 1, s_poll_iob_w[p]);
+    fprintf(s_poll_log, "[joypoll]   $4213 reads                    %8ld\n",
+            s_poll_iob_r);
+    fflush(s_poll_log);
+}
 
 void joypad_reset_state(void)
 {
@@ -159,10 +273,23 @@ void joypad_write_iobit(Snes *snes, uint8_t wrio)
     (void)snes;
     g_jp.iobit[0] = (wrio & 0x40u) ? 1u : 0u;
     g_jp.iobit[1] = (wrio & 0x80u) ? 1u : 0u;
+    if (poll_armed() > 0) {
+        unsigned p;
+        for (p = 0; p < SNES_CONTROLLER_PORTS; p++) {
+            if (!g_jp.iobit[p])
+                continue;
+            s_poll_iob_w[p]++;
+            poll_note(8, "$4201 write setting an IOBit line");
+        }
+    }
 }
 
 uint8_t joypad_read_iobit(void)
 {
+    if (poll_armed() > 0) {
+        s_poll_iob_r++;
+        poll_note(9, "$4213 read (RDIO readback)");
+    }
     return (uint8_t)((g_jp.iobit[0] ? 0x40u : 0u) |
                      (g_jp.iobit[1] ? 0x80u : 0u));
 }
@@ -207,8 +334,13 @@ void joypad_write_strobe(Snes *snes, uint8_t value)
 
     if (!snes)
         return;
-    if (next || snes->joypadStrobe)
+    if (next || snes->joypadStrobe) {
+        if (poll_armed() > 0) {
+            s_poll_latch_w++;
+            poll_note(6, "joypad latch from a $4016 write");
+        }
         joypad_latch(snes);
+    }
     snes->joypadStrobe = next ? true : false;
 }
 
@@ -268,6 +400,12 @@ uint8_t joypad_read_port(Snes *snes, unsigned port)
     if (!snes || port >= SNES_CONTROLLER_PORTS)
         return 1;
 
+    if (poll_armed() > 0) {
+        s_poll_ser[port]++;
+        poll_note((int)port, port ? "$4017 read (port 2 serial)"
+                                  : "$4016 read (port 1 serial)");
+    }
+
     bank = bank_for(port);
     idx = g_jp.index[port][bank];
     d0 = read_line(snes, port, 0, idx);
@@ -316,6 +454,10 @@ void joypad_auto_read(Snes *snes)
 
     if (!snes)
         return;
+    if (poll_armed() > 0) {
+        s_poll_latch_core++;
+        poll_note(7, "core automatic latch (INIDISP bit 0)");
+    }
     /* The automatic read performs its own latch and sixteen clocks. */
     joypad_latch(snes);
 
@@ -348,6 +490,11 @@ uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
     if (reg < 0x4218u || reg > 0x421fu)
         return 0;
     slot = (int)((reg - 0x4218u) >> 1);
+
+    if (poll_armed() > 0) {
+        s_poll_auto[slot]++;
+        poll_note(2 + slot, "$4218-$421f latch read");
+    }
 
     /*
      * With no multitap anywhere, answer exactly as the pre-multitap runner
