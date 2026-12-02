@@ -1,3 +1,14 @@
+> **Snapshot fork for the Shadowrun port.** This branch carries the exact
+> framework the [ShadowrunSNESRecomp](https://github.com/mrweedster/ShadowrunSNESRecomp)
+> port is pinned to: the upstream framework plus the port's framework-side
+> changes, committed — mouse accessors and OS-pointer hiding, program-module
+> registration that survives an MSVC Release link, the interpreter's fused
+> ROM-read lookup, multi-edition program-module support, and the PPU
+> guest-register restore fix behind current builds. If you are building
+> Shadowrun, check this repo out at the commit in the port's
+> `framework_pins.txt` and pass it as `SNESRECOMP_ROOT` — no patch files
+> needed. Everything below is the upstream framework documentation.
+
 <p align="center">
   <img src="docs/assets/snesrecomp-logo.png" alt="SNESRecomp" width="640">
 </p>
