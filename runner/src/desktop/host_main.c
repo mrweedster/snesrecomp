@@ -2866,6 +2866,10 @@ static int FindRomBesideExe(char *out, size_t cap) {
 static uint8_t g_rom_sha256[32];
 static uint32_t g_rom_crc32;
 static int g_rom_identity_ok;
+#if defined(SNESRECOMP_EMBEDDED_ROM)
+extern const unsigned char snesrecomp_embedded_rom[SNESRECOMP_EMBEDDED_ROM_SIZE];
+const unsigned char *g_rom_embedded = snesrecomp_embedded_rom;
+#endif
 static const char *g_program_path;       /* argv[0]: keybinds.ini sits beside it */
 static const char *g_rom_path = "";      /* the running ROM, once resolved */
 
@@ -3671,6 +3675,30 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
   {
     g_rom_identity_ok = DecodeRomIdentity(g_rom_sha256, &g_rom_crc32);
     int rom_resolved_by_launcher = 0;
+#if defined(SNESRECOMP_EMBEDDED_ROM)
+    /* The personal build carries the exact guest image in the executable.
+     * Materialise it in the run's writable state directory (outside a macOS
+     * bundle, so the seal stays valid) and hand that file to the same identity
+     * checks every other ROM path goes through. No launcher, no picker. */
+    char embedded_path[1024];
+    if (!snesrecomp_state_dir_path("embedded-rom.sfc", embedded_path,
+                                   sizeof(embedded_path)))
+      snprintf(embedded_path, sizeof(embedded_path), "embedded-rom.sfc");
+    FILE *embedded_file = fopen(embedded_path, "wb");
+    if (!embedded_file) {
+      fprintf(stderr, "embedded ROM: cannot write %s\n", embedded_path);
+      return 1;
+    }
+    if (fwrite(g_rom_embedded, 1, SNESRECOMP_EMBEDDED_ROM_SIZE,
+               embedded_file) != SNESRECOMP_EMBEDDED_ROM_SIZE) {
+      fclose(embedded_file);
+      fprintf(stderr, "embedded ROM: short write to %s\n", embedded_path);
+      return 1;
+    }
+    fclose(embedded_file);
+    snprintf(rom_path_buf, sizeof(rom_path_buf), "%s", embedded_path);
+    rom_resolved_by_launcher = 1;
+#endif
     char beside_exe[1024] = "";
     /* The ROM comes from the shared parser now: positional or --rom,
      * both spellings resolved and absolutized there. */
@@ -3687,7 +3715,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
       int headless = start_paused || (script_file != NULL) || (framedump_dir != NULL) ||
                      (vd && strcmp(vd, "dummy") == 0);
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
-      int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
+      int want_launcher = !rom_resolved_by_launcher && !headless && !no_launcher &&
+                          !(env_no_launcher && *env_no_launcher) &&
                           (force_launcher || !have_positional);
 
       /* SkipLauncher: boot straight from the cached ROM. A missing/unreadable
@@ -3812,7 +3841,11 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
   resolved_argv[1] = NULL;
   argv = resolved_argv;
   argc = 1;
+#if defined(SNESRECOMP_EMBEDDED_ROM)
+  host_report_breadcrumb("rom resolved: <embedded:%s>", SNESRECOMP_EMBEDDED_ROM_NAME);
+#else
   host_report_breadcrumb("rom resolved: %s", rom_path_buf);
+#endif
   g_rom_path = rom_path_buf;
 
 #if defined(SNES_HAS_LOBBY_CLIENT)
