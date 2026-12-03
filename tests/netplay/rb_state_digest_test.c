@@ -33,6 +33,7 @@
 Snes *g_snes;
 uint64_t g_apu_timer0_total_ticks;
 int snes_frame_counter;
+const char *g_last_recomp_func;   /* joypad.c poll tracer; off in tests */
 
 void cpu_saveload(Cpu *cpu, SaveLoadInfo *sli) { (void)cpu; (void)sli; }
 void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli) { (void)ppu; (void)sli; }

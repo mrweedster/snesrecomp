@@ -5,6 +5,13 @@
 #include "joypad.h"
 #include "snes.h"
 
+/* joypad.c's poll tracer resolves these where the full runner links them
+ * (generated recomp code / snes.c). This ROM-free harness links joypad.c
+ * standalone, so idle stubs stand in; the tracer stays off unless
+ * SNESRECOMP_JOY_POLL is set in the environment. */
+const char *g_last_recomp_func;
+int snes_frame_counter;
+
 static int check(int condition, const char *message) {
   if (!condition) {
     fprintf(stderr, "FAIL: %s\n", message);

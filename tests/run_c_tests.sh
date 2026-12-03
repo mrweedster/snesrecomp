@@ -376,6 +376,7 @@ echo "=== SNES lobby caps (widescreen keys over recomp-net's client) ==="
 # The lobby client moved to recomp-net (its codec/state-machine test is
 # lib/recomp-net tests/lobby_client_test.c). This compiles the SNES adapter
 # together with the real client to test the SNES keys end to end.
+if [ -d "$ROOT/lib/recomp-net/src" ]; then
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/lobby" \
@@ -391,6 +392,9 @@ echo "=== SNES lobby caps (widescreen keys over recomp-net's client) ==="
     "$ROOT/lib/recomp-net/src/lobby/rnet_ice_rtt.c" \
     -o "$OUT/snes_lobby_caps_test"
 "$OUT/snes_lobby_caps_test"
+else
+  echo "SKIP (lib/recomp-net not vendored in this snapshot)"
+fi
 
 echo "=== keybinds: the runner-layout keyboard word ==="
 # Needs SDL headers for the scancode enum only (no window, no device). Skipped
@@ -509,6 +513,7 @@ fi
 
 echo "=== account secret path (rebuild must not sign you out) ==="
 # _GNU_SOURCE: rnet_auth.c uses getaddrinfo, and the test uses mkdtemp.
+if [ -d "$ROOT/lib/recomp-net/src" ]; then
 "$CC" -std=gnu11 -Wall -Wextra -O1 -D_GNU_SOURCE \
     -I "$ROOT/lib/recomp-net/include" -I "$ROOT/lib/recomp-net/src" \
     "$ROOT/tests/auth/secret_path_test.c" \
@@ -518,6 +523,9 @@ echo "=== account secret path (rebuild must not sign you out) ==="
     "$ROOT/lib/recomp-net/src/platform/rnet_platform.c" \
     -lpthread -o "$OUT/secret_path_test"
 "$OUT/secret_path_test"
+else
+  echo "SKIP (lib/recomp-net not vendored in this snapshot)"
+fi
 
 echo "=== rewind ring (ordering, clamping, what commit discards) ==="
 # The snapshot API is stubbed, so this tests the ring rather than re-testing
