@@ -410,6 +410,7 @@ elif pkg-config --exists sdl2 2>/dev/null; then
 fi
 if [ -n "$KB_SDL_LIBS" ]; then
     "$CC" -std=c11 -Wall -Wextra -O1 $KB_SDL_DEF $KB_SDL_CFLAGS \
+        -D_DEFAULT_SOURCE \
         -I "$ROOT/runner/src" \
         "$ROOT/tests/joypad/keybinds_runner_layout_test.c" \
         "$ROOT/runner/src/keybinds.c" \
@@ -417,6 +418,7 @@ if [ -n "$KB_SDL_LIBS" ]; then
         $KB_SDL_LIBS -o "$OUT/keybinds_runner_layout_test"
     ( cd "$OUT" && ./keybinds_runner_layout_test )
     "$CC" -std=c11 -Wall -Wextra -O1 $KB_SDL_DEF $KB_SDL_CFLAGS \
+        -D_DEFAULT_SOURCE \
         -I "$ROOT/runner/src" \
         "$ROOT/tests/joypad/keybinds_appimage_test.c" \
         "$ROOT/runner/src/keybinds.c" \
