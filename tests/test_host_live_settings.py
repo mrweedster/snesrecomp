@@ -39,6 +39,8 @@ STUBS = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 typedef uint8_t uint8;
 typedef uint16_t uint16;
 typedef uint32_t uint32;
@@ -47,6 +49,7 @@ static void *g_window;
 static uint32 g_win_flags = 16;
 static uint8 g_cursor = 1, g_current_window_scale = 2;
 static int g_snes_width = 256, actual_flags, window_w, window_h, bounds_on;
+static int g_game_pointer;
 static bool g_config_dirty;
 static struct { uint8 fullscreen, window_scale; } g_config;
 #define SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP 1
@@ -56,7 +59,10 @@ static struct { uint8 fullscreen, window_scale; } g_config;
 #define SDL_WINDOWPOS_CENTERED 0
 #define kMaxWindowScale 10
 static int SDL_SetWindowFullscreen(void *w, uint32 flags) { actual_flags = flags; return 0; }
-static void snesrecomp_sdl_show_cursor(int c) { (void)c; }
+static int s_cursor_visible = 1;
+static int snesrecomp_sdl_cursor_visible(void) { return s_cursor_visible; }
+static void snesrecomp_sdl_show_cursor(int c) { s_cursor_visible = c; }
+static const char *HostGetenv(const char *name) { return getenv(name); }
 static uint32 SDL_GetWindowFlags(void *w) { return actual_flags; }
 static int snesrecomp_sdl_get_display_usable_bounds(void *w, SDL_Rect *r) {
   *r = (SDL_Rect){0,0,800,600}; return bounds_on;
@@ -75,7 +81,8 @@ static void snesrecomp_sdl_get_global_mouse_state(int *x, int *y) { *x = *y = 0;
 def test_live_scale_and_fullscreen_agree_with_existing_host_paths(tmp_path):
     source = (DESKTOP / 'host_main.c').read_text(encoding='utf-8')
     generated = '\n'.join(_function(source, name) for name in (
-        'ChangeWindowScale', 'snesrecomp_set_fullscreen', 'snesrecomp_get_fullscreen',
+        'HostApplyCursorVisibility', 'ChangeWindowScale', 'snesrecomp_set_fullscreen',
+        'snesrecomp_get_fullscreen',
         'snesrecomp_set_window_scale', 'snesrecomp_get_window_scale'))
     hotkey = re.search(r'    case kKeys_Fullscreen:\n([\s\S]*?)      break;', source).group(1)
     _run(tmp_path, STUBS + generated + '\nstatic void hotkey(void) {\n' + hotkey + r'''

@@ -15,6 +15,11 @@ def test_disconnect_diagnostics():
     if not compiler:
         print("    SKIPPED: no C compiler")
         return
+    # The public fork prunes the netplay session implementation; the
+    # diagnostic state header it feeds is not reachable without it.
+    if not (REPO / "runner/src/recomp_net/session.h").is_file():
+        print("    SKIPPED: netplay session sources are not vendored in this fork")
+        return
     with tempfile.TemporaryDirectory() as temporary:
         executable = pathlib.Path(temporary) / ("diagnostics.exe" if os.name == "nt" else "diagnostics")
         command = [compiler, "-std=c11", "-O1", "-UNDEBUG", "-Wall", "-Wextra", "-Werror",

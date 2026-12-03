@@ -32,6 +32,9 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
     parts.append(rtl[rtl.index('#define RTL_SAV_MAGIC'):rtl.index('/* Host-side state that paces')])
     parts.append(rtl[rtl.index('bool RtlSaveSnapshot('):rtl.rfind('/*', 0, rtl.index('See common_rtl.h for why the guest'))])
     parts.append(Path(__file__).with_name('transaction_test.c').read_text(encoding='utf-8'))
+    # The public fork prunes the generated recomp code that defines this symbol;
+    # joypad.c only reads it, so the transaction link supplies a stand-in.
+    parts.append('const char *g_last_recomp_func = NULL;')
     source = tmp_path / 'transaction.c'
     source.write_text('\n'.join(parts), encoding='utf-8')
     exe = tmp_path / 'transaction.exe'
