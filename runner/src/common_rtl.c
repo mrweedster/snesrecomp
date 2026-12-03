@@ -1097,6 +1097,14 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
   };
   snes_saveload_set_version(hdr[1]);
   snes_saveload(g_snes, &memory.base);
+  if (!s_rollback_load) {
+    /* The blob moved apu->cycles to the saved moment; the port scheduler is
+     * not in the blob (apu.h), so re-establish the cycles/portClock pairing
+     * and drop the saved session's queue before any new port write is
+     * scheduled against it. Rollback skips this: its residue restores the
+     * scheduler verbatim, which is the whole point of the residue. */
+    apu_port_sched_reanchor(g_snes->apu);
+  }
   /* Match file load: only consume a game chunk when trailing bytes remain.
    * Always calling state_load_extra at EOF zero-fills the chunk (short-read
    * sets error on MemorySli, but games that memset-then-read still see

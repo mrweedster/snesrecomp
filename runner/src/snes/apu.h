@@ -89,6 +89,20 @@ typedef struct ApuPortSched {
 void apu_port_sched_save(const Apu *apu, ApuPortSched *out);
 void apu_port_sched_restore(Apu *apu, const ApuPortSched *in);
 
+/*
+ * Re-establish, after a guest snapshot load, the pairing apu_reset() creates
+ * between apu->cycles and portClock. The blob carries `cycles` but never the
+ * scheduler (comment above), so a load leaves the SPC clock, the queue and
+ * the guest-cycle mapping at the saved session's FUTURE: queued writes from
+ * that session are still due against the old clock and get issued at
+ * impossible times, and the first post-load handshake stalls behind them.
+ * apu_saveload() does not do this itself because rollback restores the
+ * scheduler VERBATIM from its residue right after the same blob - re-anchoring
+ * there would destroy the state rollback exists to preserve. Callers that
+ * load a guest blob WITHOUT a residue restore must call this.
+ */
+void apu_port_sched_reanchor(Apu *apu);
+
 Apu* apu_init();
 void apu_free(Apu* apu);
 void apu_reset(Apu* apu);

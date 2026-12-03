@@ -221,6 +221,16 @@ void apu_port_sched_restore(Apu *apu, const ApuPortSched *in) {
   apu->portTimeValid = in->timeValid;
 }
 
+void apu_port_sched_reanchor(Apu *apu) {
+  if (!apu) return;
+  /* Same pairing apu_reset() establishes: cycles and portClock start at one
+   * value and apu_cycle() advances them together from there. The blob just
+   * moved `cycles` backwards to the saved moment; bring the SPC clock to the
+   * same moment and drop the old session's queue and mapping with it. */
+  apu_clearPortQueue(apu);
+  apu->portClock = apu->cycles;
+}
+
 void apu_saveload(Apu *apu, SaveLoadInfo *sli) {
   sli->func(sli, apu->ram, offsetof(Apu, pad) + 6 - offsetof(Apu, ram));
   dsp_saveload(apu->dsp, sli);

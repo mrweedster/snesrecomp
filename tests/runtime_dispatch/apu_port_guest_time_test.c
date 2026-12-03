@@ -82,6 +82,23 @@ void dsp_shadow_process(DspShadow *shadow, Dsp *dsp, int canonical_left,
   *out_right = canonical_right;
 }
 
+/* Minimal in-memory SaveLoadInfo for the save/load coherence scenario. */
+typedef struct TestMemorySli {
+  SaveLoadInfo base;
+  uint8_t *at;
+  const uint8_t *from;
+  bool loading;
+} TestMemorySli;
+
+static void test_saveload_func(SaveLoadInfo *info, void *data, size_t size) {
+  TestMemorySli *m = (TestMemorySli *)info;
+  if (m->loading)
+    memcpy(data, m->from + (m->at - m->from), size);
+  else
+    memcpy(m->at, data, size);
+  m->at += size;
+}
+
 static int check(int condition, const char *message) {
   if (!condition)
     fprintf(stderr, "FAIL: %s\n", message);
@@ -235,6 +252,64 @@ int main(void) {
   rtl_apu_clock_begin(&clock, master_end);
   failures += check(rtl_apu_clock_now(&clock, 0) == clock.start_guest,
                     "CPU reset cannot underflow the within-frame timestamp");
+
+  /* Deterministic reproduction of the post-load handshake stall (observed as
+   * a Shadowrun session wedged on $2143 after loading a save): the guest blob
+   * carries apu->cycles but the port scheduler lives outside it, so a load
+   * moved `cycles` back while portClock, the queue and the guest mapping kept
+   * running at the saved session's future. The next handshake write was
+   * clamped onto the stale clock instead of landing at its guest moment, and
+   * the run loop burned its whole budget chasing targets that no longer meant
+   * anything. No ROM, no gameplay, no wall-clock timing. */
+  apu_reset(apu);
+  apu_clearPortQueue(apu);
+  apu->cycles = 0;
+  apu->portClock = 0;
+  failures += check(apu_schedulePortWrite(apu, 0, 0x8d, 21000),
+                    "pre-save handshake sequence: queue command");
+  /* apu->cycles and portClock advance in lockstep (apu_cycle): the coherent
+   * machine keeps them equal. The bug to reproduce is a load breaking that
+   * pairing - cycles rewinds with the blob, the clock does not. */
+  for (uint64_t c = apu->cycles; c < 21400; c++)
+    apu_cycle(apu);  /* applies 0x8d at its guest moment, SPC clock runs on */
+  uint64_t saved_cycles = apu->cycles;
+  uint64_t saved_clock = apu->portClock;
+  failures += check(saved_clock == saved_cycles,
+                    "coherent machine keeps cycles and portClock paired");
+  uint8_t blob[0x20000];
+  TestMemorySli mem;
+  mem.base.func = test_saveload_func;
+  mem.base.peek = NULL;
+  mem.at = blob;
+  mem.from = blob;
+  mem.loading = false;
+  apu_saveload(apu, &mem.base);           /* write the three blobs */
+  size_t saved_len = (size_t)(mem.at - blob);
+  (void)saved_len;
+  mem.loading = true;
+  mem.at = blob;
+  apu_cycle(apu);                         /* live session drifts past the save */
+  apu_cycle(apu);
+  failures += check(apu->cycles > saved_cycles &&
+                    apu->portClock > saved_clock,
+                    "live epoch advanced beyond the saved moment");
+  apu_saveload(apu, &mem.base);           /* the load: blob rewrites cycles */
+  apu_port_sched_reanchor(apu);           /* what the load path must do */
+  failures += check(apu->cycles == saved_cycles &&
+                    apu->portClock == saved_clock &&
+                    apu_portQueueDepth(apu) == 0 && !apu->portTimeValid,
+                    "load leaves scheduler coherent with rewound cycles");
+  /* A write at the saved guest moment must land immediately on the rewound
+   * epoch - not be clamped onto the future epoch and never arrive. */
+  failures += check(apu_schedulePortWrite(apu, 0, 0x00, saved_cycles) &&
+                    apu->portQueue[apu->portQHead].target_cycle ==
+                        saved_clock,
+                    "post-load handshake write targets the rewound epoch");
+  failures += check(apu_runToGuestCycle(apu, saved_cycles + 1, 1u << 16) &&
+                    apu->portClock >= saved_clock,
+                    "post-load run loop reaches its guest moment");
+  failures += check(apu->inPorts[0] == 0x00,
+                    "post-load handshake write is visible to the SPC");
 
 #if !SNESRECOMP_SPC_DIAGNOSTICS
   failures += check(g_spc_pc_histogram[0] == 0 &&
