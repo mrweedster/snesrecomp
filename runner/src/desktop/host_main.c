@@ -918,6 +918,8 @@ enum {
   kScriptDump      = 0x04000000u,
   kScriptQuit      = 0x02000000u,
   kScriptHostControl = 0x01000000u,
+  kScriptSaveState   = 0x00800000u,
+  kScriptLoadNoReset = 0x00400000u,
   kScriptZeroFrame = kScriptUntil | kScriptDump | kScriptQuit | kScriptHostControl,
 };
 static int g_script_quit;        // quit reached: the main loop exits
@@ -1111,6 +1113,25 @@ static void LoadScript(const char *path) {
       e->hold_frames = 1;
       e->wait_frames = pending_wait;
       pending_wait = 0;
+    } else if (strcmp(cmd, "savestate") == 0) {
+      int slot = 0;
+      sscanf(line, "%*s %d", &slot);
+      ScriptEntry *e = NewScriptEntry(&cap);
+      e->mask = kScriptSaveState | (slot & 0xF);
+      e->hold_frames = 1;
+      e->wait_frames = pending_wait;
+      pending_wait = 0;
+    } else if (strcmp(cmd, "loadstateresume") == 0) {
+      /* Like loadstate, but without the reset that follows a file load:
+       * this is the savestate-menu / Continue-menu shape, where the loaded
+       * blob lands on a still-running session. */
+      int slot = 0;
+      sscanf(line, "%*s %d", &slot);
+      ScriptEntry *e = NewScriptEntry(&cap);
+      e->mask = kScriptLoadNoReset | (slot & 0xF);
+      e->hold_frames = 1;
+      e->wait_frames = pending_wait;
+      pending_wait = 0;
     } else if (strcmp(cmd, "reset") == 0) {
       ScriptEntry *e = NewScriptEntry(&cap);
       e->mask = kScriptReset;
@@ -1287,6 +1308,14 @@ static uint32 TickScript(void) {
       if (e->mask & kScriptLoadState) {
         RtlSaveLoad(kSaveLoad_Load, e->mask & 0xF);
         GameReset();
+        return 0;
+      }
+      if (e->mask & kScriptSaveState) {
+        RtlSaveLoad(kSaveLoad_Save, e->mask & 0xF);
+        return 0;
+      }
+      if (e->mask & kScriptLoadNoReset) {
+        RtlSaveLoad(kSaveLoad_Load, e->mask & 0xF);
         return 0;
       }
       if (e->mask & kScriptReset) {
