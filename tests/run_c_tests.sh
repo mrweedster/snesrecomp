@@ -436,6 +436,7 @@ if [ -n "$KB_SDL_LIBS" ]; then
     # SDL_MAIN_HANDLED: config.h reaches SDL through sdl_compat.h, and SDL
     # would otherwise rename main() out from under this harness.
     "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+        -D_DEFAULT_SOURCE \
         -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
         "$ROOT/tests/host/config_roundtrip_test.c" \
         "$ROOT/runner/src/desktop/mmx_config.c" \
