@@ -52,6 +52,43 @@ int main(void) {
     snes_host_clock_simulation_done(&loading, 5, true, 1);
   assert(loading.simulation_frames == 301);
 
+  /* A hitch shorter than the reset ceiling keeps its deadline phase: the
+   * guest repays it as at most CAP_PERIODS back-to-back frames. Shadowrun
+   * on a 15W NUC produced 0.3 s scene stalls of exactly this shape. */
+  SnesHostClock hitch;
+  snes_host_clock_reset(&hitch, 0, sim, 144);
+  snes_host_clock_simulation_done(&hitch, 0.3, false, 1);
+  unsigned hitch_frames = 1;
+  while (snes_host_clock_simulation_due(&hitch, 0.3)) {
+    snes_host_clock_simulation_done(&hitch, 0.3, false, 1);
+    ++hitch_frames;
+  }
+  assert(hitch_frames >= (unsigned)SNES_HOST_DEBT_CAP_PERIODS &&
+         hitch_frames <= (unsigned)SNES_HOST_DEBT_CAP_PERIODS + 1);
+  assert(fabs(hitch.next_simulation - 0.3) < 1e-9 ||
+         fabs(hitch.next_simulation - (0.3 + 1.0 / sim)) < 1e-9);
+
+  /* Scene-driven overrun bursts: one frame in ten blows the wall budget,
+   * the rest finish comfortably inside it. With the backlog carried (this
+   * file's bug fix for Shadowrun's Linux audio dropouts) the guest still
+   * simulates at realtime. Under the old discard-every-overshoot policy the
+   * same schedule lost the burst's overshoot permanently -- measured 4% on
+   * the NUC, which is what starved the guest-driven audio ring. */
+  SnesHostClock bursty;
+  snes_host_clock_reset(&bursty, 0, sim, 60);
+  double now = 0;
+  unsigned burst_frames = 0;
+  while (now < 10.0) {
+    if (!snes_host_clock_simulation_due(&bursty, now)) {
+      now = bursty.next_simulation;
+      continue;
+    }
+    now += (burst_frames % 10 == 3) ? 2.0 / sim : 0.55 / sim;
+    snes_host_clock_simulation_done(&bursty, now, false, 1);
+    ++burst_frames;
+  }
+  assert(burst_frames >= 600 && burst_frames <= 602);
+
   /* A frame that spanned 18 hardware periods already generated their audio.
    * Waiting those periods must not trigger 17 extra game iterations. */
   SnesHostClock extended;

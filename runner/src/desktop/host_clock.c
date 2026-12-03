@@ -23,9 +23,26 @@ void snes_host_clock_simulation_done(SnesHostClock *c, double now,
   double deadline = c->next_simulation + elapsed_periods / c->simulation_hz;
   /* Keep ordinary sub-frame scheduling jitter on the original phase. A
    * loader may preserve its backlog so its non-interactive frames refill the
-   * guest-driven audio queue; all ordinary gameplay drops stale work. */
-  c->next_simulation = preserve_debt || now <= deadline
-      ? deadline : now + 1.0 / c->simulation_hz;
+   * guest-driven audio queue. Ordinary gameplay carries at most
+   * SNES_HOST_DEBT_CAP_PERIODS of lateness: a scene-driven burst of frames
+   * that don't fit the wall budget on a modest CPU is repaid as back-to-back
+   * guest frames instead of discarded, which is what kept its guest-driven
+   * audio queue full (discarding the overshoot starved it, and every
+   * starved ring became an audible dropout). Beyond the cap, the old policy
+   * of dropping stale work stands, so a window drag or a debugger pause
+   * never becomes a turbo sprint. */
+  double period = 1.0 / c->simulation_hz;
+  if (!preserve_debt) {
+    /* A pause-shaped hole re-anchors in full, as it always did: the guest
+     * must never repay seconds of wall time as a sprint. Anything smaller
+     * keeps its deadline, floored so the carried backlog is at most
+     * SNES_HOST_DEBT_CAP_PERIODS frames of back-to-back guest frames. */
+    if (now > deadline + SNES_HOST_DEBT_RESET_PERIODS * period)
+      deadline = now + period;
+    else if (deadline < now + period - SNES_HOST_DEBT_CAP_PERIODS * period)
+      deadline = now + period - SNES_HOST_DEBT_CAP_PERIODS * period;
+  }
+  c->next_simulation = deadline;
   ++c->simulation_frames;
 }
 

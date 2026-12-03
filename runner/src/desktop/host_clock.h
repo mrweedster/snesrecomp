@@ -9,11 +9,15 @@
  * display's refresh rate while simulating at the guest's, interpolating
  * between simulated frames; `alpha` is the interpolation weight.
  *
- * Debt policy: an ordinary slow frame drops its wall-time debt (the next
- * deadline is re-anchored to now) so the guest never bursts forward to catch
- * up. A game may ask to PRESERVE the debt for phases where bursting is the
- * right thing -- Super Metroid's door transitions, whose non-interactive
- * frames refill the guest-driven audio queue -- through the host descriptor's
+ * Debt policy: an ordinary slow frame carries its lateness forward, bounded
+ * to SNES_HOST_DEBT_CAP_PERIODS frame periods -- a burst of over-budget
+ * frames (heavy scenes on a modest CPU) is repaid as back-to-back guest
+ * frames, which keeps guest-driven audio full; debt beyond the cap is
+ * dropped (the next deadline re-anchors to now) so a paused window can never
+ * burst the guest forward as a turbo sprint. A game may ask to PRESERVE the
+ * debt in full for phases where bursting is the right thing -- Super
+ * Metroid's door transitions, whose non-interactive frames refill the
+ * guest-driven audio queue -- through the host descriptor's
  * keep_pacing_debt hook.
  *
  * Moved up from SuperMetroidRecomp's sm_video.c, where it was called SmClock
@@ -29,6 +33,18 @@ extern "C" {
 
 /* NTSC SNES field rate: 21.477272 MHz / (262 * 1364). */
 #define SNES_HOST_NTSC_HZ 60.098811862
+
+/* Ceiling on the lateness an ordinary gameplay frame may carry into the
+ * next deadline, in frame periods. Within the cap the deadline keeps its
+ * phase and the guest runs the backlog back-to-back; past it the deadline
+ * re-anchors to now. Sized to the audio cushion a starved ring visibly
+ * needs, and far below anything a pause could turn into a sprint. */
+#define SNES_HOST_DEBT_CAP_PERIODS 4.0
+
+/* A hole wider than this re-anchors the deadline outright: it is shaped
+ * like a pause, a window drag, or a debugger stop, not like an over-budget
+ * frame, and its wall time is dropped rather than repaid. */
+#define SNES_HOST_DEBT_RESET_PERIODS 20.0
 
 typedef struct SnesHostClock {
   double next_simulation, next_presentation;
